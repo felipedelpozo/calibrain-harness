@@ -261,6 +261,8 @@ def build_state(store: MarketStore, symbol: str, s: Settings, *, position: dict[
     trend = {TF_LABEL[tf]: blk for tf in tfs if (blk := tf_block(st, tf))}
 
     cov = st.coverage_minutes()
+    has_liquidations = not s.observe_only
+    funding_period = "1h" if s.observe_only else "8h"
 
     def flow(d: dict[str, float], minutes: int) -> dict[str, Any] | None:
         if cov < minutes:
@@ -273,7 +275,8 @@ def build_state(store: MarketStore, symbol: str, s: Settings, *, position: dict[
 
     day = st.closed_bars("60")[-24:]
     state: dict[str, Any] = {
-        "instrument": f"{symbol} USDT-margined perpetual swap",
+        "instrument": (f"{symbol.removesuffix('USDT')} Hyperliquid USDC-margined perpetual swap"
+                       if s.observe_only else f"{symbol} USDT-margined perpetual swap"),
         "as_of_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "decision_timeframe": TF_LABEL.get(s.decision_tf, s.decision_tf),
         "last_price": price,
@@ -282,17 +285,18 @@ def build_state(store: MarketStore, symbol: str, s: Settings, *, position: dict[
         "trend_by_timeframe": trend,
         "order_flow": {"last_5m": flow(f5, 5), "last_15m": flow(f15, 15), "last_60m": flow(f60, 60), "stream_coverage_minutes": int(cov)},
         "derivatives": {
-            "funding_rate_per_8h_pct": _r(100 * funding, 4) if funding is not None else None,
-            "funding_avg_last_3_pct": _r(100 * sum(f for _, f in st.funding_history[-3:]) / 3, 4) if len(st.funding_history) >= 3 else None,
+            f"funding_rate_per_{funding_period}_pct": _r(100 * funding, 4) if funding is not None else None,
+            "funding_avg_last_3_pct": _r(100 * sum(f for _, f in st.funding_history[-3:]) / 3, 4)
+            if not s.observe_only and len(st.funding_history) >= 3 else None,
             "mark_minus_index_bp": _r(10000 * (mark / index - 1), 2) if mark and index else None,
             "open_interest_change_1h_pct": _r(_oi_change(st, 60), 3),
             "open_interest_change_4h_pct": _r(_oi_change(st, 240), 3),
             "accounts_long_share": _r(long_ratio, 3),
             "accounts_long_share_change_1h": _r(long_ratio_chg, 3),
-            "long_liquidations_15m_usd": round(l15["long_liq_usd"]) if cov >= 15 else None,
-            "short_liquidations_15m_usd": round(l15["short_liq_usd"]) if cov >= 15 else None,
-            "long_liquidations_60m_usd": round(l60["long_liq_usd"]) if cov >= 60 else None,
-            "short_liquidations_60m_usd": round(l60["short_liq_usd"]) if cov >= 60 else None,
+            "long_liquidations_15m_usd": round(l15["long_liq_usd"]) if has_liquidations and cov >= 15 else None,
+            "short_liquidations_15m_usd": round(l15["short_liq_usd"]) if has_liquidations and cov >= 15 else None,
+            "long_liquidations_60m_usd": round(l60["long_liq_usd"]) if has_liquidations and cov >= 60 else None,
+            "short_liquidations_60m_usd": round(l60["short_liq_usd"]) if has_liquidations and cov >= 60 else None,
         },
         "order_book": book_block(st),
     }
@@ -402,7 +406,7 @@ def build_state(store: MarketStore, symbol: str, s: Settings, *, position: dict[
     state["glossary"] = {
         "taker_buy_share": "fraction of aggressive (taker) volume that was buying; 0.5 = balanced",
         "net_taker_flow_usd": "taker buy notional minus taker sell notional",
-        "accounts_long_share": "share of Bybit accounts net long",
+        "accounts_long_share": "share of venue accounts net long",
         "di_plus_minus_di": "+DI minus -DI; positive = upward directional pressure",
         "long_liquidations": "forced closes of long positions (selling pressure)",
         "null": "value unknown (not enough data collected yet), not zero",
@@ -450,7 +454,7 @@ def build_state(store: MarketStore, symbol: str, s: Settings, *, position: dict[
 _NEGATE = {
     "return_last_bar_pct", "return_last_12_bars_pct", "price_vs_ema20_pct", "price_vs_ema50_pct",
     "price_vs_ema200_pct", "ema20_vs_ema50_pct", "di_plus_minus_di", "macd_hist_pct_of_price",
-    "change_24h_pct", "net_taker_flow_usd", "large_trade_net_usd", "funding_rate_per_8h_pct",
+    "change_24h_pct", "net_taker_flow_usd", "large_trade_net_usd", "funding_rate_per_8h_pct", "funding_rate_per_1h_pct",
     "funding_avg_last_3_pct", "mark_minus_index_bp", "accounts_long_share_change_1h",
     "imbalance_within_25bp", "btc_return_1h_pct", "btc_return_4h_pct", "SPX_fut_change_8h_pct",
     "intensity_imbalance_5s", "intensity_imbalance_30s", "microprice_vs_mid_bp",

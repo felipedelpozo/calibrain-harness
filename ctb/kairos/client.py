@@ -64,6 +64,41 @@ class RateBudget:
         return sum(1 for t in self.calls if now - t <= 3600)
 
 
+def _gateway_questions(questions: dict[str, Any]) -> dict[str, Any]:
+    """Adapt Calibrain's legacy ``noul`` boolean to AI SDK evaluation V4."""
+    out = {}
+    for qid, question in questions.items():
+        q = dict(question)
+        if q.get("type") == "noul":
+            q["type"] = "boolean"
+        out[qid] = q
+    return out
+
+
+def _gateway_answers(answers: dict[str, Any], questions: dict[str, Any]) -> dict[str, Any]:
+    """Map V4 boolean answers back to the answer shape consumed by parse.validate."""
+    out = {}
+    for qid, answer in answers.items():
+        a = dict(answer) if isinstance(answer, dict) else answer
+        if isinstance(a, dict) and questions.get(qid, {}).get("type") == "noul" and a.get("type") == "boolean":
+            a = {"type": "noul", "noul": a.get("probability")}
+        out[qid] = a
+    return out
+
+
+def _normalized_usage(value: Any, *, gateway: bool = False) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    out = dict(value)
+    if gateway:
+        for normalized, camel in (("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"), ("total_tokens", "totalTokens")):
+            if normalized not in out and camel in value:
+                out[normalized] = value[camel]
+        if "total_tokens" not in out and all(k in out for k in ("input_tokens", "output_tokens")):
+            out["total_tokens"] = out["input_tokens"] + out["output_tokens"]
+    return out
+
+
 def _error_from(status: int, body: Any, spec: ModelSpec | None = None) -> KairosError:
     spec = spec or MODELS["kairos"]
     msg, code, rid = f"HTTP {status}", None, None
@@ -112,7 +147,7 @@ class SystemOneClient:
                  base_url: str | None = None, api_key_getter=None, model: str | None = None):
         self.spec = spec
         self.provider = spec.provider
-        self.url = (base_url or spec.base_url).rstrip("/") + "/v1/systemone"
+        self.url = (base_url or spec.base_url).rstrip("/") + spec.endpoint_path
         self._key = api_key_getter or (lambda: spec.api_key)
         self.session = session
         self.model = model or spec.model
@@ -130,7 +165,23 @@ class SystemOneClient:
             raise KairosError("not_configured", f"{spec.key_env} is not set")
         if not questions or (spec.max_questions and len(questions) > spec.max_questions):
             raise KairosError("invalid_request", f"{spec.label} accepts 1-{spec.max_questions or 'n'} questions per request, got {len(questions)}")
-        body: dict[str, Any] = {"model": self.model, "state": state, "questions": questions}
+        # TypeSafe's native endpoint takes ``model`` in the JSON body.  The
+        # Gateway evaluation protocol deliberately moves it to ``ai-model-id``
+        # and accepts only state/questions plus providerOptions in the body.
+        is_gateway = spec.provider == "vercel"
+        wire_questions = _gateway_questions(questions) if is_gateway else questions
+        body: dict[str, Any] = {"state": state, "questions": wire_questions}
+        if not is_gateway:
+            body["model"] = self.model
+        else:
+            # Keep the o11y identity used by the proven Jev integration. It is
+            # metadata only and does not affect model selection or answers.
+            tags = ["calibrain-harness", "research"]
+            if isinstance(state, dict):
+                symbol = state.get("symbol") or state.get("coin") or state.get("asset")
+                if isinstance(symbol, str) and symbol:
+                    tags.append(symbol)
+            body["providerOptions"] = {"gateway": {"user": "calibrain-harness", "tags": tags}}
         if task_profile:
             if not spec.supports_news_return:
                 raise KairosError("invalid_request", f"{spec.label} does not support task_profile={task_profile!r}")
@@ -139,6 +190,14 @@ class SystemOneClient:
         if len(payload.encode()) > spec.max_payload_bytes:
             raise KairosError("payload_too_large", f"request exceeds the {spec.max_payload_bytes // 1024 // 1024} MiB limit of {spec.label}")
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        if is_gateway:
+            # These are the headers emitted by @ai-sdk/gateway for an API key.
+            headers.update({
+                "ai-gateway-protocol-version": "0.0.1",
+                "ai-gateway-auth-method": "api-key",
+                "ai-evaluation-model-specification-version": "4",
+                "ai-model-id": self.model,
+            })
 
         attempt = 0
         t0 = time.perf_counter()
@@ -170,10 +229,17 @@ class SystemOneClient:
         if not isinstance(data, dict) or not isinstance(data.get("answers"), dict):
             raise KairosError("malformed_response", f"response has no answers object: {str(data)[:300]}")
         meta = {k: data.get(k) for k in ("model", "model_version", "prompt_version", "calibration_version", "task_profile", "request_id", "timings_ms") if k in data}
+        if is_gateway:
+            meta.setdefault("model", self.model)
+            # AI SDK uses providerMetadata.gateway for billing and generation
+            # correlation. Keep it intact in the existing metadata column.
+            if isinstance(data.get("providerMetadata"), dict):
+                meta.update(data["providerMetadata"])
         if isinstance(data.get("metadata"), dict):
             meta.update(data["metadata"])
+        answers = _gateway_answers(data["answers"], questions) if is_gateway else data["answers"]
         return KairosResult(
-            answers=data["answers"], usage=data.get("usage") or {}, metadata=meta,
+            answers=answers, usage=_normalized_usage(data.get("usage"), gateway=is_gateway), metadata=meta,
             latency_ms=latency, attempts=attempt, request_bytes=len(payload.encode()), raw=data,
         )
 

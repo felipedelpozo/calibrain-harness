@@ -14,7 +14,7 @@ const net = require("node:net");
 const path = require("node:path");
 const http = require("node:http");
 
-const APP_TITLE = "Calibrain Harness";
+const APP_TITLE = require("../package.json").productName;
 const RESTART_EXIT_CODE = 75;
 const PREFERRED_PORT = 18800;
 const HEALTH_TIMEOUT_MS = 180_000;
@@ -25,15 +25,15 @@ const IS_MAC = process.platform === "darwin";
 app.setName(APP_TITLE);
 nativeTheme.themeSource = "dark";
 
-// One instance only: two backends on one SQLite DB and one Bybit account would fight.
+// One instance only: two backends must not share the same state and credentials.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
   return;
 }
 
 // ---------------------------------------------------------------- paths
-const userData = app.getPath("userData"); // macOS ~/Library/Application Support/Calibrain Harness, Windows %APPDATA%\Calibrain Harness
-const HOME = path.join(userData, "harness"); // .env (keys), data/ctb.db, KILL: owner-only
+const userData = app.getPath("userData");
+const HOME = path.join(userData, "harness"); // .env (keys), SQLite data, KILL: owner-only
 const LOG_DIR = path.join(HOME, "logs");
 const LOG_FILE = path.join(LOG_DIR, "backend.log");
 const STATE_FILE = path.join(userData, "desktop-state.json");
@@ -111,8 +111,10 @@ function onOutput(buf) {
 function backendEnv(p, ui) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (!/^(CTB_|BYBIT_|KAIROS_|TYPESAFE_|PYTHON)/.test(k)) env[k] = v;
+    if (!/^(CTB_|BYBIT_|KAIROS_|TYPESAFE_|AI_GATEWAY_|PYTHON)/.test(k)) env[k] = v;
   }
+  // The frozen Python's default CA path points to the build machine's framework.
+  if (IS_MAC && !env.SSL_CERT_FILE && fs.existsSync("/etc/ssl/cert.pem")) env.SSL_CERT_FILE = "/etc/ssl/cert.pem";
   return { ...env, CTB_HOME: HOME, CTB_HOST: "127.0.0.1", CTB_PORT: String(p), CTB_UI_DIR: ui, CTB_SUPERVISED: "1",
            PYTHONUNBUFFERED: "1", PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" };
 }

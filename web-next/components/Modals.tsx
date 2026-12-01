@@ -184,14 +184,14 @@ function Provider({ logo, name, sub, status, active, defaultOpen, children }: {
 const KeyStatus = ({ set, hint, extra, bad }: { set: boolean; hint?: string; extra?: string; bad?: boolean }) =>
   set ? <span className={`pill ${bad ? "bad" : "ok"}`}>saved {hint}{extra ? `, ${extra}` : ""}</span> : <span className="pill">not set</span>;
 
-function ModelKeyCard({ id, name, sub, logo, info, k, active, onSaved, withUrl }: {
-  id: "kairos" | "jev"; name: string; sub: string; logo: React.ReactNode; info: React.ReactNode; k: any; active: boolean; onSaved: () => void; withUrl?: boolean;
+function ModelKeyCard({ id, name, sub, logo, info, k, active, onSaved, withUrl, testOnSave = true }: {
+  id: "kairos" | "jev" | "vercel"; name: string; sub: string; logo: React.ReactNode; info: React.ReactNode; k: any; active: boolean; onSaved: () => void; withUrl?: boolean; testOnSave?: boolean;
 }) {
   const key = useRef<HTMLInputElement>(null), url = useRef<HTMLInputElement>(null);
   const [msg, setMsg] = useState<KeyResult>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const st = k?.[id];
-  const result = (r: any) => setMsg(r.ok ? { ok: true, text: `${name} reachable in ${r.latency_ms} ms, model ${r.model || ""}` } : { ok: false, text: r.error });
+  const result = (r: any, tested: boolean) => setMsg(r.ok ? { ok: true, text: tested ? `${name} reachable in ${r.latency_ms} ms, model ${r.model || ""}` : `${name} key saved.` } : { ok: false, text: r.error });
   const run = async (what: string, fn: () => Promise<void>) => { setBusy(what); try { await fn(); } finally { setBusy(null); } };
   return (
     <Provider logo={logo} name={name} sub={sub} active={active} defaultOpen={!!k && !st?.set && active}
@@ -204,15 +204,15 @@ function ModelKeyCard({ id, name, sub, logo, info, k, active, onSaved, withUrl }
           const v = key.current!.value.trim();
           if (!v) return setMsg({ ok: false, text: "Paste a key first." });
           try {
-            result(await post(`/api/keys/${id}`, withUrl ? { api_key: v, base_url: url.current?.value.trim() || null } : { api_key: v }));
+            result(await post(`/api/keys/${id}`, withUrl ? { api_key: v, base_url: url.current?.value.trim() || null } : { api_key: v }), testOnSave);
             key.current!.value = "";
           } catch (e: any) { setMsg({ ok: false, text: e.message }); }
           onSaved();
-        })}>{busy === "save" ? "Saving…" : "Save and test"}</button>
+        })}>{busy === "save" ? "Saving…" : testOnSave ? "Save and test" : "Save key"}</button>
         <button className="btn" type="button" disabled={!!busy || !st?.set} onClick={() => run("test", async () => {
-          try { result(await post(`/api/keys/${id}/test`)); } catch (e: any) { setMsg({ ok: false, text: e.message }); }
+          try { result(await post(`/api/keys/${id}/test`), true); } catch (e: any) { setMsg({ ok: false, text: e.message }); }
         })}>{busy === "test" ? "Testing…" : "Test saved key"}</button>
-        <span className="muted">A test uses 1 request from the hourly budget.</span>
+        <span className="muted">{testOnSave ? "A test uses 1 request from the hourly budget." : "Saving does not make a provider request. Use Test saved key when you want to verify it."}</span>
       </div>
       <div className={`keymsg ${msg ? (msg.ok ? "ok" : "bad") : ""}`} role="status">{msg?.text}</div>
     </Provider>
@@ -263,6 +263,7 @@ function BybitKeyCard({ venue, k, onSaved }: { venue: "demo" | "testnet"; k: any
 function KeysModal() {
   const [k, setK] = useState<any>(null);
   const active = useStore((s) => s.ov?.settings.model_provider) || "kairos";
+  const publicOnly = useVenue().observeOnly;
   const load = () => api("/api/keys").then(setK);
   useEffect(() => { load().catch(() => {}); }, []);
   const saved = () => { load().catch(() => {}); loadOverview(); };
@@ -278,8 +279,9 @@ function KeysModal() {
           info={<>Create a key at <a href="https://minara.cloud" target="_blank" rel="noopener noreferrer">minara.cloud</a> in a <b>Kairos-enabled group</b>.</>} />
         <ModelKeyCard id="jev" name="Jev" sub={`TypeSafe, ${k.jev?.model_id || "jev"}`} logo={<ModelLogo provider="jev" size={26} />} k={k} active={active === "jev"} onSaved={saved}
           info={<>Create a key in the <a href="https://console.typesafe.ai/keys" target="_blank" rel="noopener noreferrer">TypeSafe console</a>. Billed per input token. The model version is pinned (override with <code>CTB_JEV_MODEL</code>) so results never mix releases. Switch to Jev with Model in the bar under the header.</>} />
-        <BybitKeyCard venue="demo" k={k} onSaved={saved} />
-        <BybitKeyCard venue="testnet" k={k} onSaved={saved} />
+        <ModelKeyCard id="vercel" name="Jev (Vercel)" sub={`Vercel AI Gateway, ${k.vercel?.model_id || "typesafe-ai/jev"}`} logo={<ModelLogo provider="vercel" size={26} />} k={k} active={active === "vercel"} onSaved={saved} testOnSave={false}
+          info={<>Create a key at <a href="https://vercel.com/ai-gateway" target="_blank" rel="noopener noreferrer">Vercel AI Gateway</a>. When this model is active, saving its key enables scheduled evaluations, which may be billed.</>} />
+        {!publicOnly && <><BybitKeyCard venue="demo" k={k} onSaved={saved} /><BybitKeyCard venue="testnet" k={k} onSaved={saved} /></>}
       </>}
     </Dialog>
   );
@@ -288,6 +290,7 @@ function KeysModal() {
 /* ---------------------------------------------------------------- symbol universe */
 function UniverseModal() {
   const venue = useVenue();
+  const publicOnly = venue.observeOnly;
   const [u, setU] = useState<any>(null);
   const [sel, setSel] = useState<string[]>([]);
   const [q, setQ] = useState("");
@@ -322,8 +325,8 @@ function UniverseModal() {
   };
   return (
     <Dialog>
-      <div className="ph"><PhIcon code="UNIV" />Markets to trade<span className="ph-r">signals from Bybit mainnet, orders on Bybit {venue.demo ? "Demo" : "Testnet"}</span></div>
-      <p>Pick the perps the bot watches and trades. Each needs ~{u ? fx(u.rph_per_symbol, 1) : "—"} model requests/hour at the current {u?.decision_tf}m trading timeframe (one per bar close, plus consistency probes). Only perps listed on both mainnet and {venue.name} can be chosen. Entries take only {venue.demo ? "mainnet" : "testnet"} liquidity within {u?.max_entry_slip_bp}bp of the best price, so a thin book means small or unfilled orders.</p>
+      <div className="ph"><PhIcon code="UNIV" />Markets to observe<span className="ph-r">{publicOnly ? "public Hyperliquid market data" : `signals from Bybit mainnet, orders on Bybit ${venue.demo ? "Demo" : "Testnet"}`}</span></div>
+      <p>{publicOnly ? "Choose the public Hyperliquid crypto markets shown in the observation stream. No private account, keys, or orders are used." : <>Pick the perps the bot watches and trades. Each needs ~{u ? fx(u.rph_per_symbol, 1) : "—"} model requests/hour at the current {u?.decision_tf}m trading timeframe (one per bar close, plus consistency probes). Only perps listed on both mainnet and {venue.name} can be chosen. Entries take only {venue.demo ? "mainnet" : "testnet"} liquidity within {u?.max_entry_slip_bp}bp of the best price, so a thin book means small or unfilled orders.</>}</p>
       <div className="unibar">
         <input type="text" placeholder="filter or type a symbol" value={q} onChange={(e) => setQ(e.target.value)} />
         <span className="pill">{sel.length} of {u?.max_symbols ?? 30} selected</span>
@@ -341,21 +344,19 @@ function UniverseModal() {
       {!u ? <div className="empty">{err || `Loading the universe and ${venue.name} books…`}</div> : (
         <div className="unigrid">
           <table className="t">
-            <thead><tr><th /><th>Symbol</th><th className="r">24h turnover $</th><th className="r">24h</th><th>{venue.demo ? "Demo" : "Testnet"}</th><th className="r">{venue.demo ? "Mainnet" : "Testnet"} bid / ask ≤20bp $</th><th className="r">Spread bp</th><th>Note</th></tr></thead>
+            <thead><tr><th /><th>Symbol</th><th className="r">24h turnover $</th><th className="r">24h</th>{!publicOnly && <><th>{venue.demo ? "Demo" : "Testnet"}</th><th className="r">{venue.demo ? "Mainnet" : "Testnet"} bid / ask ≤20bp $</th><th className="r">Spread bp</th></>}<th>Note</th></tr></thead>
             <tbody>
               {rows.map((c: any) => {
                 const on = sel.includes(c.symbol), b = c.testnet_book;
-                const can = c.mainnet && c.testnet;
+                const can = publicOnly ? c.mainnet !== false && c.asset_type === "crypto" : c.mainnet && c.testnet;
                 return (
                   <tr key={c.symbol} className={`click ${on ? "on sel" : ""}`} onClick={() => can && toggle(c.symbol)} style={can ? undefined : { opacity: 0.45, cursor: "not-allowed" }}>
                     <td><input type="checkbox" readOnly checked={on} disabled={!can} /></td>
                     <td className="sym"><Sym symbol={c.symbol} /></td>
                     <td className="r">{usd(c.turnover24h)}</td>
                     <td className={`r ${ud(c.pct24h)}`}>{sg(c.pct24h, 2, "%")}</td>
-                    <td>{c.testnet ? <span className="tag long">listed</span> : <span className="tag err">not listed</span>}</td>
-                    <td className="r">{b?.ok ? `${usd(b.bid_usd_20bp)} / ${usd(b.ask_usd_20bp)}` : b ? <span className="muted">{b.reason}</span> : "—"}</td>
-                    <td className="r">{b?.ok ? fx(b.spread_bp, 2) : "—"}</td>
-                    <td>{c.asset_type !== "crypto" && <span className="tag amb" data-tip={`Bybit lists this as a ${c.asset_type} perp: it tracks a market with trading hours, so nights and weekends behave unlike crypto and the base rates mix open and closed sessions.`}>{String(c.asset_type).toUpperCase()}</span>} {b?.ok && b.thin ? <span className="tag part" data-tip={`Less than one max-size order ($${usd(u.thin_depth_usd)}) rests within 20bp on one side: entries will be partly filled`}>THIN BOOK</span> : ""}</td>
+                    {!publicOnly && <><td>{c.testnet ? <span className="tag long">listed</span> : <span className="tag err">not listed</span>}</td><td className="r">{b?.ok ? `${usd(b.bid_usd_20bp)} / ${usd(b.ask_usd_20bp)}` : b ? <span className="muted">{b.reason}</span> : "—"}</td><td className="r">{b?.ok ? fx(b.spread_bp, 2) : "—"}</td></>}
+                    <td>{c.asset_type !== "crypto" && <span className="tag amb">{String(c.asset_type).toUpperCase()}</span>} {b?.ok && b.thin ? <span className="tag part">THIN BOOK</span> : ""}</td>
                   </tr>
                 );
               })}

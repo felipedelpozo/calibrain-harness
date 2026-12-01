@@ -51,11 +51,12 @@ export function useStore<T>(sel: (s: State) => T): T {
 }
 
 /** The order venue (Bybit testnet or Demo Trading). Old servers without venue fields read as testnet. */
-export type VenueInfo = { name: string; label: string; short: string; keysUrl: string; demo: boolean; realism: boolean };
+export type VenueInfo = { name: string; label: string; short: string; keysUrl: string; demo: boolean; realism: boolean; observeOnly: boolean };
 export function venueOf(st: any): VenueInfo {
   const name = st?.venue_name || "testnet";
-  return { name, label: st?.venue_label || "BYBIT TESTNET", short: name.toUpperCase(), demo: name === "demo",
-           keysUrl: st?.venue_keys_url || "https://testnet.bybit.com/app/user/api-management", realism: !!st?.cost_realism };
+  const observeOnly = !!st?.observe_only || name === "hyperliquid";
+  return { name, label: st?.venue_label || (observeOnly ? "HYPERLIQUID" : "BYBIT TESTNET"), short: name.toUpperCase(), demo: name === "demo",
+           keysUrl: st?.venue_keys_url || "https://testnet.bybit.com/app/user/api-management", realism: !!st?.cost_realism, observeOnly };
 }
 export function useVenue(): VenueInfo {
   return venueOf(useStore((s) => s.ov?.settings));

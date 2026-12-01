@@ -32,6 +32,7 @@ from .kairos.parse import validate
 from .kairos.questions import QUESTION_SET_VERSION, build_questions
 from .market.bybit_public import BybitPublicFeed
 from .market.context import ContextFeed
+from .market.hyperliquid import HyperliquidPublicFeed
 from .market.store import MarketStore
 from .market.testnet_ws import TestnetTickerStream
 from .models import get as get_model
@@ -48,6 +49,7 @@ class Engine:
         self.subscribers: set[asyncio.Queue] = set()
         self.session: aiohttp.ClientSession | None = None
         self.executor: Executor | None = None
+        self.testnet_stream: TestnetTickerStream | None = None
         self.budget = RateBudget(s.kairos_max_requests_per_hour)
         self.news_budget = RateBudget(s.kairos_news_max_per_hour)
         self.inflight: set[str] = set()
@@ -78,14 +80,18 @@ class Engine:
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
         self.session = aiohttp.ClientSession()
-        self.feed = BybitPublicFeed(self.store, self.session, self.s.venue_spec.public_rest)
+        if self.s.observe_only:
+            self.feed = HyperliquidPublicFeed(self.store, self.session)
+            self.labeler = Labeler(self.db, self.session, self.emit, history=self.feed.fetch_1m)
+        else:
+            self.feed = BybitPublicFeed(self.store, self.session, self.s.venue_spec.public_rest)
+            self.labeler = Labeler(self.db, self.session, self.emit)
+            self.testnet_stream = TestnetTickerStream(self.store, self.session, self.s.symbols, self.s.venue_spec.public_ws)
+            self.testnet_stream.on_tick.append(self._on_testnet_tick)
         self.context = ContextFeed(self.store, self.session)
         self.kairos = self._model_client()  # the active classification model (attribute name kept for history)
-        self.labeler = Labeler(self.db, self.session, self.emit)
         self._build_members()
         self.feed.on_bar_close.append(self.on_bar_close)
-        self.testnet_stream = TestnetTickerStream(self.store, self.session, self.s.symbols, self.s.venue_spec.public_ws)
-        self.testnet_stream.on_tick.append(self._on_testnet_tick)
         self.context.on_news.append(self.on_news)
         # the hourly budget must survive restarts, so seed it from what was actually sent
         hour_ago = time.time() - 3600
@@ -102,11 +108,10 @@ class Engine:
         except Exception as exc:  # noqa: BLE001
             self.db.event("error", "calibration", f"calibration refit failed: {exc}")
         await self.feed.warmup()
-        if self.s.bybit_api_key and self.s.bybit_api_secret:
+        if not self.s.observe_only and self.s.bybit_api_key and self.s.bybit_api_secret:
             await self._start_executor()
         self.tasks = [
             asyncio.create_task(self.feed.ws_loop(), name="ws"),
-            asyncio.create_task(self.testnet_stream.run(), name="testnet_ws"),
             asyncio.create_task(self.feed.poll_loop(), name="poll"),
             asyncio.create_task(self.context.loop(), name="context"),
             asyncio.create_task(self.labeler.loop(), name="labeler"),
@@ -114,11 +119,15 @@ class Engine:
             asyncio.create_task(self.models.loop(), name="models"),
             asyncio.create_task(self._validation_loop(), name="validation"),
         ]
+        if self.testnet_stream:
+            self.tasks.append(asyncio.create_task(self.testnet_stream.run(), name="testnet_ws"))
         self.db.event("info", "started", f"engine started; model={self.s.model_spec.label} ({self.kairos.model}) "
                                          f"{'ready' if self.kairos.configured else 'NOT CONFIGURED'}; "
                                          f"trading={'on' if self.s.trading_enabled else 'observe-only'}")
 
     async def _start_executor(self) -> None:
+        if self.s.observe_only:
+            raise ValueError("Hyperliquid is a public, observe-only venue")
         self.executor = Executor(self.s, self.db, BybitClient(self.s.bybit_api_key, self.s.bybit_api_secret, self.session, self.s.venue), self.emit)
         try:
             await self.executor.start()
@@ -149,6 +158,8 @@ class Engine:
     async def set_bybit_keys(self, api_key: str, api_secret: str, venue: str | None = None) -> dict[str, Any]:
         """Validate keys against that venue's account and persist them. Keys for the ACTIVE venue also
         hot-swap the executor; keys for the other venue are just stored, ready for a venue switch."""
+        if self.s.observe_only:
+            raise ValueError("Hyperliquid is a public, observe-only venue")
         venue = (venue or self.s.venue).strip().lower()
         active = venue == self.s.venue
         if active and self.db.one("SELECT id FROM trades WHERE status IN ('open','opening') LIMIT 1"):
@@ -191,7 +202,8 @@ class Engine:
         from .models import get
         spec = get(provider or self.s.model_provider)
         base = self.s.kairos_base_url if spec.provider == "kairos" else None
-        return SystemOneClient(spec, self.session, timeout_s=self.s.kairos_timeout_s, base_url=base)
+        return SystemOneClient(spec, self.session, timeout_s=self.s.kairos_timeout_s, base_url=base,
+                               max_retries=0 if spec.provider == "vercel" else 2)
 
     async def set_model(self, provider: str) -> dict[str, Any]:
         """Switch the classification model. Only while flat: a run never mixes two models, so the
@@ -235,8 +247,8 @@ class Engine:
         self.emit("settings", {"strategy": self.s.strategy_view()})
         return {"ok": True, "strategy": self.s.strategy_view(), "changed": changed, "run": self.run}
 
-    async def set_model_key(self, provider: str, api_key: str) -> dict[str, Any]:
-        """Save a model API key, then test it with one tiny request against that model."""
+    async def set_model_key(self, provider: str, api_key: str, *, test: bool = True) -> dict[str, Any]:
+        """Save a model API key and optionally check it with a live request."""
         from .models import get
         spec = get(provider)
         if provider == "kairos":
@@ -245,7 +257,7 @@ class Engine:
         if provider == self.s.model_provider:
             self.kairos = self._model_client(provider)
         self.emit("event", self.db.event("info", "keys", f"{spec.label} key updated from dashboard"))
-        return await self.test_model(provider)
+        return await self.test_model(provider) if test else {"ok": True, "configured": True}
 
     async def test_kairos(self) -> dict[str, Any]:
         return await self.test_model(self.s.model_provider)
@@ -286,7 +298,8 @@ class Engine:
 
     async def stop(self) -> None:
         self.feed.stop()
-        self.testnet_stream.stop()
+        if self.testnet_stream:
+            self.testnet_stream.stop()
         self.context.stop()
         if getattr(self, "_reconcile_task", None):
             self._reconcile_task.cancel()
@@ -334,11 +347,12 @@ class Engine:
                 continue
             try:
                 spec = get_model(name)
-            except KeyError:
+            except ValueError:
                 continue
             if not spec.api_key:
                 continue
-            self.members[name] = SystemOneClient(spec, self.session, timeout_s=self.s.kairos_timeout_s, max_retries=1)
+            self.members[name] = SystemOneClient(spec, self.session, timeout_s=self.s.kairos_timeout_s,
+                                                max_retries=0 if spec.provider == "vercel" else 1)
             self.member_budgets.setdefault(name, RateBudget(self.s.ensemble_max_rph))
 
     async def _validation_loop(self) -> None:

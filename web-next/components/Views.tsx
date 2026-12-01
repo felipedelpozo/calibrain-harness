@@ -165,7 +165,7 @@ export function EvalView() {
           ["Latency p99", isNum(ops.latency_ms_p99) ? fx(ops.latency_ms_p99, 0) + " ms" : "—"], ["Input tokens mean / max", `${fx(ops.input_tokens_mean, 0)} / ${ops.input_tokens_max ?? "—"}`],
           ["Retried", ops.retried_requests], ["Policy actions", Object.entries<any>(m.policy.actions).map(([k, v]) => `${k} ${v}`).join(", ") || "—"],
         ]} /></Panel>
-        <Panel code="PNL" title={`${venue.label} trading · Bybit closed-PnL, every fill${t.realism_trades ? " · cost realism" : ""}`} tight>{t.closed ? <KV rows={[
+        {!venue.observeOnly && <><Panel code="PNL" title={`${venue.label} trading · Bybit closed-PnL, every fill${t.realism_trades ? " · cost realism" : ""}`} tight>{t.closed ? <KV rows={[
           ["Closed trades", t.closed], ["Net PnL (after fees)", <span key="n" className={ud(t.net_pnl_usdt)}>{sg(t.net_pnl_usdt)} USDT</span>], ["Fees", `${fx(t.fees_usdt)} USDT`],
           ...(t.realism_trades ? [
             ["Bybit-reported PnL", `${sg(t.venue_pnl_usdt)} USDT`, "Demo closed-PnL before re-booking"],
@@ -189,7 +189,7 @@ export function EvalView() {
           ["Multi-fill exits", ex.multi_fill_exits ?? "—"], ["Worst trade", isNum(ex.worst_r) ? sg(ex.worst_r, 2) + "R" : "—"],
           ["Entry attempts", Object.entries<any>(t.attempts_by_status || {}).map(([k, v]) => `${k} ${v}`).join(", ") || "—"],
         ]} /></Panel>
-        <Panel code="RAW" title="Raw metrics" span2><details><summary>show JSON</summary><pre className="code">{JSON.stringify(m, null, 1)}</pre></details></Panel>
+        <Panel code="RAW" title="Raw metrics" span2><details><summary>show JSON</summary><pre className="code">{JSON.stringify(m, null, 1)}</pre></details></Panel></>}
       </div>
     </main>
   );
@@ -276,13 +276,13 @@ export function TradesView() {
   return (
     <main className="view on">
       <section className="pnl" style={{ marginBottom: 4, overflow: "visible" }}>
-        <div className="ph"><PhIcon code="RUNS" />Test run<span className="ph-r">PnL from Bybit closed-PnL · signals and skill from mainnet labels</span></div>
+        <div className="ph"><PhIcon code="RUNS" />Test run<span className="ph-r">{venue.observeOnly ? "Public market observations · signals and skill from Hyperliquid labels" : "PnL from Bybit closed-PnL · signals and skill from mainnet labels"}</span></div>
         {runs ? <RunPicker runs={runs.runs} overall={runs.overall} sel={run} onSel={setRun} /> : <div className="empty">Loading runs…</div>}
       </section>
       <section className="pnl">
-        <div className="ph"><PhIcon code="TRD" />Bot trades · {run ? `Run ${run}` : "all runs"} · {venue.label.toLowerCase().replace("bybit", "Bybit")}<span className="ph-r">P&amp;L, fees and exit price summed from every Bybit closed-PnL row</span></div>
+        <div className="ph"><PhIcon code="TRD" />{venue.observeOnly ? "Observed decisions" : "Bot trades"} · {run ? `Run ${run}` : "all runs"} · {venue.label.toLowerCase().replace("bybit", "Bybit")}<span className="ph-r">{venue.observeOnly ? "No orders or private account data" : "P&amp;L, fees and exit price summed from every Bybit closed-PnL row"}</span></div>
         <div className="pb tight scroll">
-          {!ts ? <div className="empty">Loading…</div> : !ts.length ? <div className="empty">No trades yet. They appear once a model key is set and auto-trade is on.</div> : (
+          {!ts ? <div className="empty">Loading…</div> : !ts.length ? <div className="empty">{venue.observeOnly ? "No private trades: Hyperliquid is public observation only." : "No trades yet. They appear once a model key is set and auto-trade is on."}</div> : (
             <table className="t">
               <thead><tr><th>Run</th><th>Opened</th><th>Market</th><th>Side</th><th>Mode</th><th className="r">Qty (req)</th><th className="r">Ref</th><th className="r">Entry</th><th className="r">Slip bp</th><th className="r">TP</th><th className="r">SL</th>
                 <th>Status</th><th>Exit</th><th className="r">Exit px</th><th className="r">Exit slip</th><th className="r">Fills</th><th className="r">PnL</th><th className="r">Fees</th><th className="r">R</th><th className="r">EV R</th><th>Dec</th></tr></thead>

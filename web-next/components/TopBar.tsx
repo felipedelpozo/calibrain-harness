@@ -103,9 +103,9 @@ export function AppHeader() {
         <button className="iconbtn" type="button" onClick={() => setState({ modal: { kind: "keys" } })} aria-label="API keys" data-tip="API keys">
           <KeyRound size={16} strokeWidth={1.6} />
         </button>
-        <button className="btn danger" type="button" onClick={onKill} data-tip="Close bot positions, cancel orders, stop trading">
+        {(!ov || !venueOf(ov.settings).observeOnly) && <button className="btn danger" type="button" onClick={onKill} data-tip="Close bot positions, cancel orders, stop trading">
           <OctagonX size={15} strokeWidth={1.7} aria-hidden="true" />Stop all
-        </button>
+        </button>}
       </div>
     </header>
   );
@@ -113,6 +113,7 @@ export function AppHeader() {
 
 async function onTrading(on: boolean) {
   const ov = getState().ov;
+  if (venueOf(ov?.settings).observeOnly) return;
   if (on && !confirm(`Turn on auto-trade: the bot will place orders on your ${venueOf(ov?.settings).label} account (demo funds) when ${ov?.kairos?.label || "model"} signals pass all gates.`)) return;
   try {
     await post("/api/trading", { enabled: on });
@@ -124,12 +125,14 @@ async function onTrading(on: boolean) {
 }
 async function onExplore(on: boolean) {
   const ov = getState().ov;
+  if (venueOf(ov?.settings).observeOnly) return;
   if (on && !confirm(`Explore mode: trade the model's preferred side even when the strict gates say the edge is unproven.\n\nRisk per exploration trade: ${ov?.settings.explore_risk_pct ?? 0.1}% of equity. Safety gates still apply. Orders are only placed while auto-trade is also on.`)) return;
   try { await post("/api/settings", { exploration_mode: on }); } catch (err: any) { alert(err.message); }
   loadOverview();
 }
 async function onKill() {
   const ov = getState().ov;
+  if (venueOf(ov?.settings).observeOnly) return;
   if (confirm(`Stop everything: close all bot positions on ${venueOf(ov?.settings).name}, cancel orders and turn auto-trade off?`)) {
     await post("/api/kill");
     loadOverview();
@@ -174,35 +177,37 @@ export function ControlBar() {
   const hold = st.horizon_minutes >= 60 ? `${st.horizon_minutes / 60}h` : `${st.horizon_minutes}m`;
   return (
     <div className="ctlbar">
-      <span className="ctl" data-tip="How often the model is asked and trades are decided. The chart buttons only change the view.">
-        <span className="ctl-l">Trade every</span>
-        <Seg label="Trading timeframe" value={st.decision_tf as string} onChange={(tf) => tf !== st.decision_tf && setState({ modal: { kind: "tf", data: tf } })}
+      <span className="ctl" data-tip="How often the model is asked. The chart buttons only change the view.">
+        <span className="ctl-l">{v.observeOnly ? "Evaluate every" : "Trade every"}</span>
+        <Seg label={v.observeOnly ? "Evaluation timeframe" : "Trading timeframe"} value={st.decision_tf as string} onChange={(tf) => tf !== st.decision_tf && setState({ modal: { kind: "tf", data: tf } })}
           options={Object.entries<any>(st.tf_profiles).map(([tf, p]) => ({ v: tf, label: p.label.toLowerCase(),
             tip: `${p.label}: decide every ${p.label} close, hold up to ${p.horizon_minutes}m, stop from ${p.atr_tf}m ATR, ~${p.required_rph} model requests/h` }))} />
         <span className="ctl-h">hold ≤ {hold}, stop from {st.atr_tf}m ATR</span>
       </span>
       <ModelSwitch />
       <span className="grow" />
-      <label className={`toggle-field${explore ? " on-accent" : ""}`} data-tip="Exploration: trade the model's preferred side even when strict quality gates block it, at reduced risk. Safety gates still apply.">
-        Explore
-        <Switch checked={explore} onChange={onExplore} label="Explore mode" tone="accent" size="sm" />
-      </label>
-      <label className={`toggle-field${trading ? " on-ok" : ""}`} data-tip={`Allow the bot to place orders on your ${venueOf(st).label} account`}>
-        Auto-trade
-        <Switch checked={trading} onChange={onTrading} label="Auto-trade" tone="ok" size="sm" />
-      </label>
+      {!v.observeOnly && <>
+        <label className={`toggle-field${explore ? " on-accent" : ""}`} data-tip="Exploration: trade the model's preferred side even when strict quality gates block it, at reduced risk. Safety gates still apply.">
+          Explore
+          <Switch checked={explore} onChange={onExplore} label="Explore mode" tone="accent" size="sm" />
+        </label>
+        <label className={`toggle-field${trading ? " on-ok" : ""}`} data-tip={`Allow the bot to place orders on your ${venueOf(st).label} account`}>
+          Auto-trade
+          <Switch checked={trading} onChange={onTrading} label="Auto-trade" tone="ok" size="sm" />
+        </label>
+      </>}
 
-      <button className="btn sm" type="button" onClick={() => setState({ modal: { kind: "strategy" } })}
+      {!v.observeOnly && <button className="btn sm" type="button" onClick={() => setState({ modal: { kind: "strategy" } })}
         data-tip="Brackets, entries, mirror averaging, trade trigger, filters, sizing, drift action">
         <Workflow size={14} strokeWidth={1.6} aria-hidden="true" />Strategy
-      </button>
+      </button>}
       <button className="btn sm" type="button" onClick={() => setState({ modal: { kind: "config" } })}
         data-tip="Venue (demo / testnet), fees and slippage, risk, signal gates, execution, model budget">
         <SlidersHorizontal size={14} strokeWidth={1.6} aria-hidden="true" />Settings
       </button>
       <button type="button" className="venue-chip" onClick={() => setState({ modal: { kind: "config" } })}
-        data-tip={`Orders go to ${v.label}. Signals come from the Bybit mainnet market. Model ${st.model_id}. Click to change the venue.`}>
-        <VenueLogo size={20} />Bybit {v.demo ? "Demo" : "Testnet"}
+        data-tip={v.observeOnly ? "Public Hyperliquid market data. Observation only; no private account or orders." : `Orders go to ${v.label}. Signals come from the Bybit mainnet market. Model ${st.model_id}. Click to change the venue.`}>
+        <VenueLogo size={20} venue={v.name} />{v.observeOnly ? v.label : `Bybit ${v.demo ? "Demo" : "Testnet"}`}
         {v.realism && <span className="pill accent" data-tip="Demo fills and fees are re-booked at the worse of Bybit's numbers and the real mainnet book walk, fee schedule and funding">cost realism</span>}
       </button>
     </div>
@@ -247,8 +252,10 @@ export function Alerts() {
   const keys = (e: React.MouseEvent) => { e.preventDefault(); setState({ modal: { kind: "keys" } }); };
   if (!ov.kairos.configured) a.push(<div key="k" className="alert"><b>{ov.kairos.label || "Model"} key not set.</b> Market data is live; no decisions are made yet.<a href="#" onClick={keys}>Add key</a></div>);
   if (ov.kairos.last_error) a.push(<div key="ke" className="alert crit"><b>{ov.kairos.label || "Model"} error.</b> {ov.kairos.last_error}</div>);
-  if (ov.account?.halted_reason) a.push(<div key="h" className="alert crit"><b>Trading halted.</b> {ov.account.halted_reason}</div>);
-  if (ov.executor_error) a.push(<div key="x" className="alert crit"><b>Bybit {venueOf(ov.settings).demo ? "Demo" : "Testnet"}.</b> {ov.executor_error}<a href="#" onClick={keys}>Open keys</a></div>);
+  const venue = venueOf(ov.settings);
+  if (venue.observeOnly) a.push(<div key="public" className="alert"><b>{venue.label} public data.</b> Observation only; no private account, keys, or automatic orders.</div>);
+  if (!venue.observeOnly && ov.account?.halted_reason) a.push(<div key="h" className="alert crit"><b>Trading halted.</b> {ov.account.halted_reason}</div>);
+  if (!venue.observeOnly && ov.executor_error) a.push(<div key="x" className="alert crit"><b>Bybit {venue.demo ? "Demo" : "Testnet"}.</b> {ov.executor_error}<a href="#" onClick={keys}>Open keys</a></div>);
   if (!sock) a.push(<div key="s" className="alert"><b>Live stream reconnecting.</b> Prices and the account update again as soon as the socket is back.</div>);
   return a.length ? <div className="alerts">{a}</div> : null;
 }
@@ -264,7 +271,7 @@ export function StatusLine() {
   const [local, setLocal] = useState("");
   useEffect(() => setLocal(Intl.DateTimeFormat().resolvedOptions().timeZone), []);
   if (!ov) return <footer className="statusline" />;
-  const d = ov.data, k = ov.kairos, a = ov.account, st = ov.settings;
+  const d = ov.data, k = ov.kairos, a = ov.account, st = ov.settings, venue = venueOf(st);
   const row = mon?.rows.find((r: any) => r.symbol === symbol);
   const fund = row?.next_funding_ms ? Math.max(0, row.next_funding_ms - now) / 1000 : null;
   const two = (n: number) => String(n | 0).padStart(2, "0");
@@ -274,15 +281,15 @@ export function StatusLine() {
   const world = CITIES.map(([c, tz]) => `${c} ${local ? fmt[tz].format(now) : "--:--"}${tz === local ? " (local)" : ""}`).join("\n");
   return (
     <footer className="statusline">
-      <span><Dot c={d.ws_connected ? "ok" : "bad"} />Bybit <b>{d.ws_connected ? "live" : "down"}</b> {Number(d.ws_messages).toLocaleString()} msgs</span>
+      <span><Dot c={d.ws_connected ? "ok" : "bad"} />{venue.observeOnly ? venue.label : "Bybit"} <b>{d.ws_connected ? "live" : "down"}</b> {Number(d.ws_messages).toLocaleString()} msgs</span>
       <span data-tip="Browser ⇄ harness WebSocket. Latency = server push time to screen.">
         <Dot c={sock.connected && stale !== null && stale < 3 ? "ok" : sock.connected ? "warn" : "bad"} />Stream <b>{sock.connected ? "live" : "down"}</b>
         {sock.latencyMs !== null && <> <b>{sock.latencyMs.toFixed(0)}</b> ms</>}
       </span>
       <span><Dot c={!k.configured ? "warn" : k.last_error ? "bad" : "ok"} />{k.label || "Model"} <b>{k.configured ? (k.last_error ? "error" : "ready") : "no key"}</b> {k.requests_last_hour}/{k.budget_per_hour} req/h</span>
-      <span><Dot c={ov.executor_error ? "bad" : a?.private_stream ? "ok" : "warn"} />{venueOf(st).demo ? "Demo" : "Testnet"} <b>{ov.executor_error ? "offline" : a?.private_stream ? "streaming" : "polling"}</b>{a?.last_sync ? ` sync ${age(now / 1000 - a.last_sync)}` : ""}</span>
+      {!venue.observeOnly && <span><Dot c={ov.executor_error ? "bad" : a?.private_stream ? "ok" : "warn"} />{venue.demo ? "Demo" : "Testnet"} <b>{ov.executor_error ? "offline" : a?.private_stream ? "streaming" : "polling"}</b>{a?.last_sync ? ` sync ${age(now / 1000 - a.last_sync)}` : ""}</span>}
       {ov.run && <span data-tip={ov.run.name}>Run <b>{ov.run.id}</b></span>}
-      <span>Mode <b className={a?.trading_enabled ? "up" : ""}>{a?.trading_enabled ? "auto-trade" : "watching"}</b>{st.exploration_mode && <b style={{ color: "var(--accent)" }}>+ explore</b>}</span>
+      <span>Mode <b className={a?.trading_enabled ? "up" : ""}>{venue.observeOnly ? "observation" : a?.trading_enabled ? "auto-trade" : "watching"}</b>{!venue.observeOnly && st.exploration_mode && <b style={{ color: "var(--accent)" }}>+ explore</b>}</span>
       <span>Labelled <b>{ov.labelled_total}</b></span>
       <span>{short(symbol || "")} funding in <b>{fundTxt}</b></span>
       <span className="clocks-mini" data-tip={world} suppressHydrationWarning>

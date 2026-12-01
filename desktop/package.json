@@ -1,8 +1,8 @@
 {
   "name": "calibrain-harness",
-  "productName": "Calibrain Harness",
+  "productName": "Calibrain Harness Hyperliquid",
   "version": "0.3.0",
-  "description": "Calibrain Harness: a crypto perp trading research terminal (Bybit Demo / Testnet only)",
+  "description": "Calibrain Harness with public Hyperliquid data and Jev via Vercel AI Gateway",
   "author": "Calibrain Harness",
   "license": "SEE LICENSE IN ../LICENSE",
   "private": true,
@@ -22,8 +22,7 @@
     "electron-builder": "26.18.0"
   },
   "build": {
-    "appId": "dev.calibrain.harness",
-    "productName": "Calibrain Harness",
+    "appId": "dev.calibrain.harness.hyperliquid",
     "artifactName": "Calibrain-Harness-${os}-${arch}.${ext}",
     "directories": {
       "output": "dist",
@@ -64,7 +63,7 @@
       "minimumSystemVersion": "11.0"
     },
     "dmg": {
-      "title": "Calibrain Harness ${version}",
+      "title": "Calibrain Harness Hyperliquid ${version}",
       "backgroundColor": "#0a0a0a"
     },
     "win": {
@@ -83,7 +82,7 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "Calibrain Harness",
+      "shortcutName": "Calibrain Harness Hyperliquid",
       "deleteAppDataOnUninstall": false
     },
     "linux": {

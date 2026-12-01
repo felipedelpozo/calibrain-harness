@@ -1,4 +1,4 @@
-"""Where orders go. Two venues, both on demo funds; there is deliberately no live-funds venue.
+"""Public observation and the two Bybit venues that accept demo orders.
 
 - testnet: api-testnet.bybit.com. Its own (thin, often dislocated) order book and its own prices.
 - demo:    api-demo.bybit.com. Bybit's Demo Trading account on MAINNET market data: orders are
@@ -48,10 +48,15 @@ VENUES: dict[str, Venue] = {
 }
 
 PRIVATE_HOSTS = frozenset(v.private_rest for v in VENUES.values())
+HYPERLIQUID = Venue(
+    name="hyperliquid", label="HYPERLIQUID", private_rest="", private_ws="",
+    public_rest="https://api.hyperliquid.xyz/info", public_ws="wss://api.hyperliquid.xyz/ws",
+    keys_url="", shadow_costs=False,
+)
 
 
 def get(name: str) -> Venue:
     try:
         return VENUES[(name or "testnet").strip().lower()]
     except KeyError:
-        raise ValueError(f"CTB_VENUE must be one of {', '.join(VENUES)}") from None
+        raise ValueError(f"Bybit venue must be one of {', '.join(VENUES)}") from None

@@ -6,8 +6,8 @@ const sans = Geist({ subsets: ["latin"], variable: "--font-geist" });
 const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" });
 
 export const metadata: Metadata = {
-  title: "Calibrain Harness",
-  description: "Calibrain Harness: forward-test calibrated classification models (Kairos, Jev) on crypto perpetuals with Bybit Demo Trading or Testnet, and measure whether the model has an edge.",
+  title: "Calibrain Harness · Hyperliquid",
+  description: "Forward-test Jev via Vercel AI Gateway against public Hyperliquid perpetual market data.",
 };
 
 export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#0b0c0e" };

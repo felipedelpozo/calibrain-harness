@@ -78,8 +78,10 @@ export function Sym({ symbol, size = 16, full = false }: { symbol: string; size?
   return <span className="symcell"><CoinLogo symbol={symbol} size={size} /><span>{full ? symbol : symbol.replace(/USDT$/, "")}</span></span>;
 }
 
-/** Bybit mark; Demo / Testnet are told apart by the label next to it. */
-export function VenueLogo({ size = 16 }: { size?: number }) {
+/** Venue mark. Hyperliquid is public observation; legacy Bybit keeps its existing mark. */
+export function VenueLogo({ size = 16, venue }: { size?: number; venue?: string }) {
+  if (String(venue).toLowerCase() === "hyperliquid")
+    return <span className="coin coin-mono" style={{ width: size, height: size, fontSize: size * 0.42 }} aria-hidden="true">HL</span>;
   // eslint-disable-next-line @next/next/no-img-element
   return <img className="venue-logo" src="/venue-bybit.svg" width={size} height={size} alt="" aria-hidden="true" />;
 }
@@ -113,6 +115,8 @@ export function Seg<T extends string>({ options, value, onChange, label, disable
 /** Logo of the classification model's provider (Kairos is served by Minara Cloud, Jev by TypeSafe). */
 export function ModelLogo({ provider, size = 16 }: { provider: string; size?: number }) {
   const p = String(provider || "").toLowerCase();
+  if (p === "vercel")
+    return <img className="model-logo jev" src="/model-jev.png" width={size} height={size} alt="" aria-hidden="true" />;
   if (p !== "kairos" && p !== "jev")
     return <span className="coin coin-mono" style={{ width: size, height: size, fontSize: size * 0.5 }} aria-hidden="true">{p.slice(0, 1).toUpperCase() || "?"}</span>;
   // eslint-disable-next-line @next/next/no-img-element

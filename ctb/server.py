@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from aiohttp import web
+from aiohttp import ClientError, web
 
 from .broker.bybit_rest import BybitError
 from .config import (HOME, ROOT, TF_PROFILES, config_env, config_view, key_hint, load_settings, parse_config,
@@ -20,6 +20,7 @@ from .engine import Engine
 from .evaluation import metrics as metrics_mod
 from .evaluation import report as report_mod
 from .evaluation import validation as validation_mod
+from .market.hyperliquid import load_universe as load_hyperliquid_universe, normalize_symbol
 from .market.store import TIMEFRAMES
 from . import models as models_mod
 from . import runs as runs_mod
@@ -124,7 +125,7 @@ def make_app(engine: Engine) -> web.Application:
                        "budget_per_hour": engine.budget.per_hour, "news_requests_last_hour": engine.news_budget.used(),
                        "last_error": engine.last_decision_error, "probe_rate": engine.probe_rate, "inflight": sorted(engine.inflight)},
             "account": ex.account_view() if ex else None,
-            "executor_error": (ex.sync_error if ex else f"no Bybit {s.venue} keys configured"),
+            "executor_error": ex.sync_error if ex else (None if s.observe_only else f"no Bybit {s.venue} keys configured"),
             "labelled_total": (engine.db.one("SELECT COUNT(*) n FROM decisions WHERE label_json IS NOT NULL") or {}).get("n", 0),
         })
 
@@ -297,6 +298,8 @@ def make_app(engine: Engine) -> web.Application:
     async def trading(req: web.Request) -> web.Response:
         body = await req.json()
         enabled = bool(body.get("enabled"))
+        if enabled and s.observe_only:
+            return j({"error": "Hyperliquid is a public, observe-only venue"}, 409)
         if enabled and not engine.executor:
             return j({"error": f"no Bybit {s.venue} keys configured"}, 400)
         if enabled and engine.executor and engine.executor.halted_reason:
@@ -422,7 +425,7 @@ def make_app(engine: Engine) -> web.Application:
             target = ch["venue"]
             if engine.db.one("SELECT id FROM trades WHERE status IN ('open','opening') LIMIT 1"):
                 return j({"error": f"the bot has open trades on {s.venue}; close them (or use KILL) before switching venue"}, 409)
-            if not all(s.bybit_keys.get(target, ("", ""))):
+            if target != "hyperliquid" and not all(s.bybit_keys.get(target, ("", ""))):
                 return j({"error": f"no Bybit {target} keys saved yet; add them in KEYS first"}, 409)
         for k, v in ch.items():
             setattr(s, k, v)
@@ -512,7 +515,10 @@ def make_app(engine: Engine) -> web.Application:
             "kairos": {**key_hint(s.kairos_api_key), "base_url": s.kairos_base_url},
             "jev": {**key_hint(models_mod.MODELS["jev"].api_key), "base_url": models_mod.MODELS["jev"].base_url,
                     "model_id": models_mod.MODELS["jev"].model},
+            "vercel": {**key_hint(models_mod.MODELS["vercel"].api_key), "base_url": models_mod.MODELS["vercel"].base_url,
+                       "model_id": models_mod.MODELS["vercel"].model},
             "active_model": s.model_provider,
+            "observe_only": s.observe_only,
             "bybit": {"api_key": key_hint(s.bybit_api_key), "api_secret": key_hint(s.bybit_api_secret),
                       "connected": bool(engine.executor and not engine.executor.sync_error),
                       "error": engine.executor.sync_error if engine.executor else None, "venue": s.venue},
@@ -523,6 +529,8 @@ def make_app(engine: Engine) -> web.Application:
 
     @routes.post("/api/keys/bybit")
     async def keys_bybit(req: web.Request) -> web.Response:
+        if s.observe_only:
+            return j({"error": "Hyperliquid public data does not require exchange credentials"}, 409)
         body = await req.json()
         key, secret = str(body.get("api_key", "")).strip(), str(body.get("api_secret", "")).strip()
         venue = str(body.get("venue") or s.venue).strip().lower()
@@ -567,6 +575,18 @@ def make_app(engine: Engine) -> web.Application:
     async def keys_jev_test(_: web.Request) -> web.Response:
         return j(await engine.test_model("jev"))
 
+    @routes.post("/api/keys/vercel")
+    async def keys_vercel(req: web.Request) -> web.Response:
+        body = await req.json()
+        key = body.get("api_key") if isinstance(body, dict) else None
+        if not isinstance(key, str) or not key.strip() or any(c in key for c in "\r\n"):
+            return j({"error": "A valid Vercel AI Gateway API key is required"}, 400)
+        return j(await engine.set_model_key("vercel", key.strip(), test=False))
+
+    @routes.post("/api/keys/vercel/test")
+    async def keys_vercel_test(_: web.Request) -> web.Response:
+        return j(await engine.test_model("vercel"))
+
     @routes.post("/api/model")
     async def set_model(req: web.Request) -> web.Response:
         """Switch the classification model (only while flat; starts a new run)."""
@@ -607,10 +627,24 @@ def make_app(engine: Engine) -> web.Application:
         return j({"universe": uni[:n] if n else uni, "total": len(uni), "ts": ctx.get("universe_ts")})
 
     # ---------------------------------------------------------------- symbol universe
+    async def hyperliquid_universe() -> list[dict]:
+        cached = engine.store.context.get("universe_map") or engine.store.context.get("universe")
+        if cached:
+            return cached
+        try:
+            return await load_hyperliquid_universe(engine.session)
+        except (ClientError, OSError, ValueError, RuntimeError) as exc:
+            engine.store.record_error("hyperliquid:universe", str(exc))
+            raise web.HTTPServiceUnavailable(text="Hyperliquid market list is temporarily unavailable") from exc
+
     @routes.get("/api/universe")
     async def universe(_: web.Request) -> web.Response:
-        cands = await universe_mod.candidates(engine.session, engine.store.context.get("universe_all", []), s.symbols, s.max_notional_usdt,
-                                              s.venue_spec.public_rest)
+        if s.observe_only:
+            cands = [{**row, "mainnet": True, "testnet": False, "asset_type": "crypto"}
+                     for row in await hyperliquid_universe()]
+        else:
+            cands = await universe_mod.candidates(engine.session, engine.store.context.get("universe_all", []), s.symbols,
+                                                 s.max_notional_usdt, s.venue_spec.public_rest)
         per_sym = s.required_rph(probe_rate=engine.probe_rate) / max(1, len(s.symbols))
         return j({"selected": s.symbols, "candidates": cands, "max_symbols": universe_mod.MAX_SYMBOLS,
                   "budget_per_hour": s.kairos_max_requests_per_hour, "rph_per_symbol": round(per_sym, 2),
@@ -622,26 +656,40 @@ def make_app(engine: Engine) -> web.Application:
         """Change the traded universe. Saved to .env, then the service restarts itself (~15 s) so
         every feed, stream, store and instrument filter is rebuilt for the new list."""
         body = await req.json()
-        syms = [str(x).strip().upper() for x in body.get("symbols") or []]
-        errs = await universe_mod.validate(engine.session, syms, s.venue_spec.public_rest, s.venue)
+        symbols = body.get("symbols") if isinstance(body, dict) else None
+        if not isinstance(symbols, list) or not all(isinstance(x, str) for x in symbols):
+            return j({"error": "symbols must be a list of market symbols"}, 400)
+        syms = [x.strip().upper() for x in symbols]
+        if s.observe_only:
+            try:
+                syms = [normalize_symbol(x)[0] for x in syms]
+            except ValueError as exc:
+                return j({"error": str(exc)}, 400)
+            if not 1 <= len(syms) <= universe_mod.MAX_SYMBOLS or len(set(syms)) != len(syms):
+                return j({"error": f"Choose 1–{universe_mod.MAX_SYMBOLS} distinct markets"}, 400)
+            listed = {row["symbol"] for row in await hyperliquid_universe()}
+            errs = [f"Not listed on Hyperliquid: {', '.join(sym for sym in syms if sym not in listed)}"] if set(syms) - listed else []
+        else:
+            errs = await universe_mod.validate(engine.session, syms, s.venue_spec.public_rest, s.venue)
         if errs:
             return j({"error": "; ".join(errs)}, 400)
         open_syms = {r["symbol"] for r in engine.db.query("SELECT symbol FROM trades WHERE status IN ('open','opening')")}
         if dropped := sorted(open_syms - set(syms)):
             return j({"error": f"{', '.join(dropped)} still has an open bot trade; close it (or wait for its exit) before removing it"}, 409)
         minutes = s.decision_tf_minutes
-        need = int(round(len(syms) * (60 / minutes) * (1 + 3 * engine.probe_rate)))
+        per_bar = 2 if s.symmetrize else 1
+        need = int(round(len(syms) * (60 / minutes) * (per_bar + 3 * engine.probe_rate)))
         updates = {"CTB_SYMBOLS": ",".join(syms)}
         if need > s.kairos_max_requests_per_hour:
             if not body.get("raise_budget"):
-                return j({"error": f"{len(syms)} symbols on {minutes}m bars need ~{need} Kairos requests/hour; the cap is "
+                return j({"error": f"{len(syms)} symbols on {minutes}m bars need ~{need} model requests/hour; the cap is "
                                    f"{s.kairos_max_requests_per_hour}. Remove symbols, use a slower trading timeframe, or raise the cap.",
                           "need": need}, 409)
             updates["CTB_KAIROS_MAX_RPH"] = str(need)
         save_env(updates)
         resume = bool(s.trading_enabled)
         engine.emit("event", engine.db.event("warn", "symbols", f"universe set to {len(syms)} symbols ({', '.join(syms)}); "
-                                             f"~{need} Kairos req/h; restarting{' (auto-trade resumes)' if resume else ''}"))
+                                             f"~{need} model req/h; restarting{' (auto-trade resumes)' if resume else ''}"))
         restart(resume)
         return j({"ok": True, "symbols": syms, "need_rph": need, "restarting": True})
 
@@ -804,7 +852,7 @@ def main() -> None:
         if sys.stdin is not None:
             _stdin_lifeline()
     s = load_settings()
-    if os.environ.pop("CTB_RESUME_TRADING", None) == "1":
+    if os.environ.pop("CTB_RESUME_TRADING", None) == "1" and not s.observe_only:
         s.trading_enabled = True  # restart requested by the symbol picker while auto-trade was on
     engine = Engine(s)
     print(f"Calibrain Harness: http://{s.host}:{s.port}  (venue: {s.venue_spec.label}{' + cost realism' if s.shadow_costs else ''}, "

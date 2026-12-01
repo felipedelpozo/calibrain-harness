@@ -13,7 +13,8 @@ const exe = path.join(desktop, "backend-dist", "ctb-backend", process.platform =
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "ctb-smoke-"));
 const port = await new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CTB_|BYBIT_|KAIROS_|TYPESAFE_)/.test(k)));
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CTB_|BYBIT_|KAIROS_|TYPESAFE_|AI_GATEWAY_)/.test(k)));
+if (process.platform === "darwin" && !env.SSL_CERT_FILE && fs.existsSync("/etc/ssl/cert.pem")) env.SSL_CERT_FILE = "/etc/ssl/cert.pem";
 const child = spawn(exe, [], {
   env: { ...env, CTB_HOME: home, CTB_PORT: String(port), CTB_SUPERVISED: "1", PYTHONUNBUFFERED: "1",
          CTB_UI_DIR: path.join(desktop, "..", "web-next", "out") },
@@ -30,9 +31,11 @@ for (let i = 0; i < 300 && !health; i++) {
 if (!health || health.pid !== child.pid) fail(`no health from the backend (${JSON.stringify(health)})`);
 if (!(await fetch(`${base}/`)).ok) fail("UI not served");
 const keys = await (await fetch(`${base}/api/keys`)).json();
-if (keys.storage !== "app" || keys.kairos.set) fail(`unexpected /api/keys: ${JSON.stringify(keys).slice(0, 200)}`);
-if (!fs.readFileSync(path.join(home, ".env"), "utf8").includes("CTB_VENUE=demo")) fail(".env not seeded");
-if (!fs.existsSync(path.join(home, "data", "ctb.db"))) fail("database not created in the app-data dir");
+if (keys.storage !== "app" || keys.vercel.set || keys.active_model !== "vercel") fail("unexpected key configuration");
+const { settings } = await (await fetch(`${base}/api/overview`)).json();
+if (settings.venue_name !== "hyperliquid" || !settings.observe_only || settings.trading_enabled) fail("unexpected market configuration");
+if (!fs.readFileSync(path.join(home, ".env"), "utf8").includes("CTB_VENUE=hyperliquid")) fail(".env not seeded");
+if (!fs.existsSync(path.join(home, "data", "hyperliquid.db"))) fail("database not created in the app-data dir");
 
 child.stdin.end();
 const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r("timeout"), 15000))]);

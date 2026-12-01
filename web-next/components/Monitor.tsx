@@ -82,6 +82,7 @@ function Watchlist() {
   const ticks = useStore((s) => s.ticks);
   const symbol = useStore((s) => s.symbol);
   const latest = useStore((s) => s.latest);
+  const publicOnly = useStore((s) => venueOf(s.ov?.settings).observeOnly);
   if (!mon) return <div className="empty">Loading…</div>;
   return (
     <table className="t">
@@ -91,7 +92,7 @@ function Watchlist() {
           const t = ticks[r.symbol];
           const last = t?.last ?? r.last, pct = t?.pct24h ?? r.pct24h;
           const d = latest[r.symbol];
-          const tip = `${r.symbol}\nfunding ${sg(isNum(r.funding) ? r.funding * 100 : null, 4, "%")}\nmark ${px(t?.mark ?? r.mark)} · index ${px(r.index)}\n24h H ${px(r.high24h)} L ${px(r.low24h)}\nturnover $${usd(r.turnover24h)} · OI $${usd(r.oi_value)}\ntestnet ${px(t?.testnet_last ?? r.testnet_last)} (${sg(r.divergence_bp, 1)} bp)`;
+          const tip = `${r.symbol}\nfunding ${sg(isNum(r.funding) ? r.funding * 100 : null, 4, "%")}\nmark ${px(t?.mark ?? r.mark)} · index ${px(r.index)}\n24h H ${px(r.high24h)} L ${px(r.low24h)}\nturnover $${usd(r.turnover24h)} · OI $${usd(r.oi_value)}${publicOnly ? "\npublic Hyperliquid market" : `\ntestnet ${px(t?.testnet_last ?? r.testnet_last)} (${sg(r.divergence_bp, 1)} bp)`}`;
           return (
             <tr key={r.symbol} className={`click ${r.symbol === symbol ? "sel" : ""}`} onClick={() => selectSymbol(r.symbol)} data-tip={tip}>
               <td className="sym"><Sym symbol={r.symbol} /></td>
@@ -136,11 +137,12 @@ function ChartHeader() {
   const tf = useStore((s) => s.tf);
   const tick = useStore((s) => (symbol ? s.ticks[symbol] : undefined));
   const maxDiv = useStore((s) => s.ov?.settings.max_venue_divergence_bp ?? 150);
+  const publicOnly = useStore((s) => venueOf(s.ov?.settings).observeOnly);
   const last = tick?.last ?? mkt?.ticker?.lastPrice;
   const pct = tick?.pct24h ?? (isNum(mkt?.ticker?.price24hPcnt) ? 100 * mkt.ticker.price24hPcnt : null);
-  const tn = tick?.testnet_last ?? mkt?.testnet_ticker?.lastPrice;
+  const tn = publicOnly ? undefined : tick?.testnet_last ?? mkt?.testnet_ticker?.lastPrice;
   const div = tn && last ? 10000 * (Number(tn) / Number(last) - 1) : null;
-  const venueName = useStore((s) => venueOf(s.ov?.settings).demo ? "Demo" : "Testnet");
+  const venueName = useStore((s) => { const v = venueOf(s.ov?.settings); return v.observeOnly ? v.label : v.demo ? "Demo" : "Testnet"; });
   return (
     <div className="ph chart-head">
       {symbol && <CoinLogo symbol={symbol} size={26} />}
@@ -148,7 +150,7 @@ function ChartHeader() {
         <span style={{ display: "inline-flex", gap: 10, alignItems: "baseline" }}>
           <span className="px">{px(last)}</span><span className={ud(pct)}>{sg(pct, 2, "%")}</span>
         </span>
-        <span className="muted" style={{ fontSize: 11.5 }}>{symbol} perpetual, Bybit mainnet price</span>
+        <span className="muted" style={{ fontSize: 11.5 }}>{symbol} perpetual, {publicOnly ? "Hyperliquid public price" : "Bybit mainnet price"}</span>
       </span>
       <span className="seg" role="group" aria-label="Chart timeframe">
         {Object.entries(TFL).map(([k, l]) => <button key={k} type="button" className={k === tf ? "on" : ""} aria-pressed={k === tf} onClick={() => selectTf(k)}>{l.toLowerCase()}</button>)}
@@ -275,6 +277,7 @@ function KairosPanel() {
 /* ---------------------------------------------------------------- account */
 function Account() {
   const ov = useStore((s) => s.ov);
+  const publicOnly = venueOf(ov?.settings).observeOnly;
   const now = useNow();
   const a = ov?.account, w = a?.wallet || {};
   const closePos = async (sym: string) => {
@@ -284,6 +287,7 @@ function Account() {
     }
   };
   const vn = venueOf(ov?.settings);
+  if (publicOnly) return <><Ph code="PRTU">Public market data</Ph><div className="empty">Hyperliquid is read-only. No private account, keys, positions, or orders are connected.</div></>;
   const title = <span data-tip={vn.realism ? "Equity is shown as Bybit reports it; trade P&L is re-booked at real-market cost" : undefined}>{vn.demo ? "Demo" : "Testnet"} account</span>;
   if (!a) return <><Ph code="PRTU">{title}</Ph><div className="empty">{ov?.executor_error || `No Bybit ${vn.name} keys yet.`} <button className="mini" onClick={() => setState({ modal: { kind: "keys" } })}>Add keys</button></div></>;
   const st = ov.settings;
@@ -377,6 +381,7 @@ function MarketMap({ visible }: { visible: boolean }) {
   const [noEndpoint, setNoEndpoint] = useState(false);
   const small: any[] = useStore((s) => s.mon?.universe) || [];
   const tracked: string[] = useStore((s) => s.ov?.settings.symbols) || [];
+  const publicOnly = useStore((s) => venueOf(s.ov?.settings).observeOnly);
   const n: MapSize = pick ?? (expanded ? "200" : "40");
 
   useEffect(() => {
@@ -407,8 +412,8 @@ function MarketMap({ visible }: { visible: boolean }) {
   return (
     <>
       <Ph code="IMAP" right={<Seg label="How many markets" value={n} onChange={(v) => setPick(v)}
-        options={MAP_SIZES.map((o) => ({ ...o, tip: o.v === "0" ? "Every USDT perpetual on Bybit" : `Top ${o.label} by 24h turnover` }))} />}>
-        <span data-tip="Bybit mainnet USDT perpetuals by 24h turnover. Tile size ∝ √turnover, colour = 24h change; outlined tiles are the markets the bot trades.">{title}</span>
+        options={MAP_SIZES.map((o) => ({ ...o, tip: o.v === "0" ? "Every listed Hyperliquid market" : `Top ${o.label} by 24h turnover` }))} />}>
+        <span data-tip="Public Hyperliquid markets by 24h turnover. Tile size ∝ √turnover, colour = 24h change; outlined tiles are the selected markets.">{publicOnly ? "Hyperliquid market map" : title}</span>
       </Ph>
       <div className="pb map-wrap" ref={host}>
         {noEndpoint && n !== "40" && <div className="map-note">This engine only sends the top 40. Restart it to see larger maps.</div>}
@@ -488,7 +493,8 @@ function BookPanel() {
   const now = useNow(500);
   const b = book && book.symbol === symbol ? book : mkt?.symbol === symbol ? mkt?.book : null;
   const d = Math.max(String(mkt?.ticker?.lastPrice ?? "").split(".")[1]?.length || 0, 0);
-  const head = <Ph code="DOM" right={book?.ts ? <span data-tip="Last push from Bybit">{age((now - book.ts) / 1000)}</span> : ""}>Order book</Ph>;
+  const publicOnly = useStore((s) => venueOf(s.ov?.settings).observeOnly);
+  const head = <Ph code="DOM" right={book?.ts ? <span data-tip={`Last push from ${publicOnly ? "Hyperliquid" : "Bybit"}`}>{age((now - book.ts) / 1000)}</span> : ""}>Order book</Ph>;
   if (!b?.bids?.length || !b?.asks?.length) return <>{head}<div className="empty">Book loading…</div></>;
   const bids = b.bids as [number, number][], asks = b.asks as [number, number][];
   const bb = bids[0][0], ba = asks[0][0], mid = (bb + ba) / 2, spr = (10000 * (ba - bb)) / mid;

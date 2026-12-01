@@ -1,6 +1,6 @@
 """Runtime configuration. Everything is read from the environment (optionally a local .env).
 
-Secrets (KAIROS_API_KEY, TYPESAFE_API_KEY, BYBIT_API_KEY, BYBIT_API_SECRET) are only ever read here and passed
+Secrets (AI_GATEWAY_API_KEY, KAIROS_API_KEY, TYPESAFE_API_KEY and Bybit keys) are only read locally and passed
 to the clients that need them. They are never logged, stored in SQLite, or sent to the browser.
 """
 
@@ -28,7 +28,7 @@ def _init_home() -> None:
         pass
     if not ENV_PATH.exists():
         ENV_PATH.write_text("# Calibrain Harness settings and keys. Edited from the app (KEYS / CONFIG).\n"
-                            "CTB_VENUE=demo\n", encoding="utf-8")
+                            "CTB_VENUE=hyperliquid\nCTB_MODEL_PROVIDER=vercel\n", encoding="utf-8")
     try:
         os.chmod(ENV_PATH, 0o600)
     except OSError:
@@ -142,18 +142,17 @@ def _list(name: str, default: str) -> list[str]:
 @dataclass
 class Settings:
     # --- markets ---
-    symbols: list[str] = field(default_factory=lambda: _list("CTB_SYMBOLS", "BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT,DOGEUSDT"))
-    decision_tf: str = os.environ.get("CTB_DECISION_TF", "5")  # Bybit interval string, minutes
+    symbols: list[str] = field(default_factory=lambda: _list("CTB_SYMBOLS", "BTCUSDT"))
+    decision_tf: str = os.environ.get("CTB_DECISION_TF", "5")  # interval in minutes
     horizon_bars: int = _i("CTB_HORIZON_BARS", 24)  # bracket/time-stop horizon, in decision bars
     atr_tf: str = os.environ.get("CTB_ATR_TF", "15")  # timeframe whose ATR sizes the bracket
 
     # --- kairos ---
-    # which classification model makes the decisions: "kairos" or "jev" (see ctb/models.py)
-    model_provider: str = os.environ.get("CTB_MODEL_PROVIDER", "kairos").strip().lower()
+    model_provider: str = os.environ.get("CTB_MODEL_PROVIDER", "vercel").strip().lower()
     kairos_base_url: str = os.environ.get("KAIROS_BASE_URL", "https://minara.cloud").rstrip("/")
     kairos_model: str = "DMIND/Kairos"
     kairos_timeout_s: float = _f("CTB_KAIROS_TIMEOUT_S", 120)
-    kairos_max_requests_per_hour: int = _i("CTB_KAIROS_MAX_RPH", 120)
+    kairos_max_requests_per_hour: int = _i("CTB_KAIROS_MAX_RPH", 14)
     kairos_concurrency: int = _i("CTB_KAIROS_CONCURRENCY", 6)  # simultaneous requests at a bar close
     kairos_news_enabled: bool = _b("CTB_KAIROS_NEWS", True)
     kairos_news_max_per_hour: int = _i("CTB_KAIROS_NEWS_MAX_RPH", 20)
@@ -207,7 +206,7 @@ class Settings:
     stop_slip_bp: float = _f("CTB_STOP_SLIP_BP", 5.0)  # default until enough stops are measured
     time_exit_slip_bp: float = _f("CTB_TIME_EXIT_SLIP_BP", 2.0)
     # ask every decision on the real and the mirrored market and average: cancels any built-in long/short bias
-    symmetrize: bool = _b("CTB_SYMMETRIZE", True)
+    symmetrize: bool = _b("CTB_SYMMETRIZE", False)
     ensemble: list[str] = field(default_factory=lambda: [x.lower() for x in _list("CTB_ENSEMBLE", "")])  # extra models
     ensemble_max_rph: int = _i("CTB_ENSEMBLE_MAX_RPH", 120)  # request budget per extra model
     # model readings (CaliTerrain / CaliCells / CaliAshi): hypothetical next-bar closes asked inside the decision request.
@@ -245,9 +244,9 @@ class Settings:
     daily_loss_limit_pct: float = _f("CTB_DAILY_LOSS_LIMIT_PCT", 3.0)
     max_venue_divergence_bp: float = _f("CTB_MAX_VENUE_DIVERGENCE_BP", 150)
 
-    # --- bybit: demo / testnet venues only, enforced in code (ctb/broker/venue.py) ---
+    # --- public Hyperliquid observation and optional Bybit demo / testnet execution ---
     # testnet: api-testnet.bybit.com, its own thin book | demo: Bybit Demo Trading on the mainnet market
-    venue: str = os.environ.get("CTB_VENUE", "testnet").strip().lower()
+    venue: str = os.environ.get("CTB_VENUE", "hyperliquid").strip().lower()
     # demo: book every fill at the worse of Bybit's report and the real mainnet book walk / fee schedule
     cost_realism: bool = _b("CTB_COST_REALISM", True)
     # keys are kept per venue (BYBIT_DEMO_API_KEY, BYBIT_TESTNET_API_KEY, ...) so switching venue in the
@@ -257,8 +256,19 @@ class Settings:
     # --- server ---
     host: str = os.environ.get("CTB_HOST", "127.0.0.1")
     port: int = _i("CTB_PORT", 8800)
-    db_path: Path = Path(os.environ.get("CTB_DB_PATH", str(HOME / "data" / "ctb.db")))
+    db_path: Path | None = None
     kill_file: Path = HOME / "KILL"
+
+    def __post_init__(self) -> None:
+        if self.db_path is None:
+            self.db_path = (HOME / "data" / "hyperliquid.db" if self.observe_only
+                            else Path(os.environ.get("CTB_DB_PATH") or HOME / "data" / "ctb.db"))
+        if self.observe_only:
+            self.trading_enabled = False
+
+    @property
+    def observe_only(self) -> bool:
+        return self.venue == "hyperliquid"
 
     @property
     def kairos_api_key(self) -> str:
@@ -275,8 +285,8 @@ class Settings:
 
     @property
     def venue_spec(self):
-        from .broker.venue import get
-        return get(self.venue)
+        from .broker.venue import HYPERLIQUID, get
+        return HYPERLIQUID if self.observe_only else get(self.venue)
 
     @property
     def shadow_costs(self) -> bool:
@@ -353,11 +363,12 @@ class Settings:
             "kairos_key_configured": bool(self.kairos_api_key),
             "kairos_max_requests_per_hour": self.kairos_max_requests_per_hour,
             "bybit_keys_configured": bool(self.bybit_api_key and self.bybit_api_secret),
-            "venue": f"bybit-{self.venue}",
+            "venue": "hyperliquid" if self.observe_only else f"bybit-{self.venue}",
             "venue_name": self.venue,
             "venue_label": self.venue_spec.label,
             "venue_keys_url": self.venue_spec.keys_url,
-            "venue_is_mainnet_book": self.venue_spec.public_rest == "https://api.bybit.com",
+            "venue_is_mainnet_book": self.observe_only or self.venue == "demo",
+            "observe_only": self.observe_only,
             "cost_realism": self.shadow_costs,
             "taker_fee_bp": self.taker_fee_bp,
             "maker_fee_bp": self.maker_fee_bp,
@@ -411,13 +422,13 @@ class Settings:
 _G_VENUE, _G_RISK, _G_GATES, _G_EXEC, _G_BRK, _G_MODEL = ("Venue & costs", "Risk", "Signal gates", "Execution",
                                                          "Brackets", "Model budget")
 EDITABLE: dict[str, tuple] = {
-    "venue": ("CTB_VENUE", "choice", None, None, _G_VENUE, "Order venue",
-              "demo = Bybit Demo Trading on the mainnet market · testnet = Bybit testnet book. Needs keys for that venue; "
-              "restarts the service, starts a new run and switches auto-trade off", ("demo", "testnet")),
+    "venue": ("CTB_VENUE", "choice", None, None, _G_VENUE, "Market and execution venue",
+              "Hyperliquid = public data for observation. Bybit Demo and Testnet require credentials for simulated orders. "
+              "Changing the venue restarts the service", ("hyperliquid", "demo", "testnet")),
     "cost_realism": ("CTB_COST_REALISM", "bool", None, None, _G_VENUE, "Cost realism (demo)",
                      "Book demo trades at the worse of Bybit's fill/fees and the mainnet book walk, fee schedule and funding"),
-    "taker_fee_bp": ("CTB_TAKER_FEE_BP", "float", 0, 50, _G_VENUE, "Taker fee bp", "Fee schedule for taker legs (Bybit VIP0 linear: 5.5)"),
-    "maker_fee_bp": ("CTB_MAKER_FEE_BP", "float", -5, 50, _G_VENUE, "Maker fee bp", "Fee schedule for maker legs (Bybit VIP0 linear: 2.0)"),
+    "taker_fee_bp": ("CTB_TAKER_FEE_BP", "float", 0, 50, _G_VENUE, "Taker fee bp", "Assumed fee per taker leg"),
+    "maker_fee_bp": ("CTB_MAKER_FEE_BP", "float", -5, 50, _G_VENUE, "Maker fee bp", "Assumed fee per maker leg"),
     "slippage_bp": ("CTB_SLIPPAGE_BP", "float", 0, 100, _G_VENUE, "Taker entry slip bp", "Default until enough taker entries are measured"),
     "stop_slip_bp": ("CTB_STOP_SLIP_BP", "float", 0, 200, _G_VENUE, "Stop slip bp",
                      "Default stop slippage until measured; also the demo floor for exchange-triggered stops"),

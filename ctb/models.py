@@ -28,6 +28,7 @@ class ModelSpec:
     supports_news_return: bool = False  # Kairos-only task_profile for headline forecasts
     key_url: str = ""
     key_hint: str = ""
+    endpoint_path: str = "/v1/systemone"
 
     @property
     def api_key(self) -> str:
@@ -64,6 +65,17 @@ MODELS: dict[str, ModelSpec] = {
         retry_statuses=frozenset({429, 529, 502, 503, 504}), supports_news_return=False,
         key_url="https://console.typesafe.ai/keys",
         key_hint="Create a key in the TypeSafe console. Requests are billed per input token.",
+    ),
+    "vercel": ModelSpec(
+        provider="vercel", label="Jev via Vercel AI Gateway", vendor="Vercel AI Gateway",
+        key_env="AI_GATEWAY_API_KEY", base_url_env=None,
+        default_base_url="https://ai-gateway.vercel.sh/v4/ai",
+        model_env="CTB_VERCEL_MODEL", default_model="typesafe-ai/jev",
+        max_questions=None, max_payload_bytes=32 * 1024 * 1024,
+        retry_statuses=frozenset({429, 502, 503, 504}), supports_news_return=False,
+        key_url="https://vercel.com/ai-gateway",
+        key_hint="Create a Vercel AI Gateway API key. Requests are billed by the selected vendor.",
+        endpoint_path="/evaluation-model",
     ),
 }
 

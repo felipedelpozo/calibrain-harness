@@ -7,8 +7,36 @@
 </p>
 
 <p align="center">
-  <b>A forward-testing harness for trading with fast classification models: plug a model in, run it on live perpetual markets, and find out honestly whether it has an edge.</b>
+  <b>Forward-test Jev on public Hyperliquid perpetual markets with Vercel AI Gateway.</b>
 </p>
+
+## Hyperliquid fork
+
+This fork defaults to Jev (`typesafe-ai/jev`) via Vercel AI Gateway and the public Hyperliquid mainnet feed. It watches BTC on 5-minute bars and logs predictions for EVAL and VALID. Quotes, trades, order books, candles and funding come from Hyperliquid, including the 1-minute candles used to score past predictions. Hyperliquid mode is read-only and requires no exchange credentials. The market picker uses native Hyperliquid assets with the terminal's existing symbols, so `BTCUSDT` selects Hyperliquid's `BTC` perpetual.
+
+### Run the fork from source
+
+Requirements: Python 3.12 and Node.js 20.9 or later.
+
+```bash
+git clone https://github.com/felipedelpozo/calibrain-harness.git
+cd calibrain-harness
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cp .env.example .env
+chmod 600 .env
+npm ci --prefix web-next
+npm run build --prefix web-next
+.venv/bin/python -m ctb.server
+```
+
+Open `http://127.0.0.1:8800`. Charts and market data work without a key. To enable predictions, add a [Vercel AI Gateway key](https://vercel.com/ai-gateway) in **KEYS → Jev (Vercel)** or set `AI_GATEWAY_API_KEY` in `.env`. Requests may be billed. The default sliding budget is 14 evaluations per hour, including optional probes. Use **EVAL** to inspect responses and **VALID** to compare labelled forecasts with historical base rates. Results are hypothetical and the cost inputs are estimates.
+
+Prices, signals and labels for Hyperliquid are stored in `data/hyperliquid.db`, separate from the optional upstream Bybit modes. To package a desktop build of this fork, use the commands in [Building it](#building-it). Its app installs alongside the original and uses a separate data folder. The links under [Upstream downloads](#upstream-downloads) refer to the original project.
+
+## Upstream Calibrain Harness
+
+The legacy Bybit Demo/Testnet modes and direct Kairos and TypeSafe providers are still available. The following sections describe that upstream setup and the original demo results.
 
 <p align="center">
   <a href="https://github.com/zadescoxp/calibrain-harness/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/zadescoxp/calibrain-harness?style=flat-square&color=ff8a1f&label=release"></a>
@@ -21,7 +49,7 @@
 
 <p align="center">
   <a href="https://zadescoxp.github.io/calibrain-harness/"><b>Website</b></a> ·
-  <a href="#download"><b>Download</b></a> ·
+  <a href="#upstream-downloads"><b>Upstream downloads</b></a> ·
   <a href="#quick-start"><b>Run from source</b></a> ·
   <a href="#using-the-terminal"><b>Using the terminal</b></a> ·
   <a href="#how-it-works"><b>How it works</b></a> ·
@@ -39,7 +67,7 @@
   <br><sub>Live terminal: monitor, Kairos signals, evaluation and news. <a href="docs/media/calibrain-harness-demo.mp4">Watch the full 1-minute video</a>.</sub>
 </p>
 
-## Download
+## Upstream downloads
 
 The desktop app is the easiest way in: no Python, Node or config files. Install it, open it, and paste your
 keys into **KEYS**.
@@ -135,8 +163,7 @@ while the bot is flat), so results never mix two models.
 
 ## Quick start
 
-Requirements: Python 3.12, Node.js 20+ with npm, a Kairos or Jev API key, and Bybit **Demo Trading** (or **Testnet**) API keys.
-Just want to use it? Grab the [desktop app](#download) instead.
+For the original configuration, use upstream with Python 3.12, Node.js 20.9 or later, a Kairos or Jev API key, and Bybit **Demo Trading** (or **Testnet**) API keys. The [upstream desktop app](#upstream-downloads) includes the rest of the runtime.
 
 ```bash
 git clone https://github.com/zadescoxp/calibrain-harness.git
@@ -188,8 +215,7 @@ the API and the live socket work either way.
 
 ## Desktop app (macOS and Windows)
 
-The same terminal ships as a desktop app (see [Download](#download)). This section covers how it works and how
-to build it.
+The same terminal ships as a desktop app. These commands build the code in the current checkout.
 
 **How it is built.** An [Electron](https://www.electronjs.org/) shell (`desktop/`) wraps the existing UI
 and a copy of the Python service frozen with [PyInstaller](https://pyinstaller.org/), so no Python is needed on
@@ -205,7 +231,7 @@ about 130 MB per installer.
   in a dark native window (minimum size 720×480). A start-up screen shows progress and, if the engine fails,
   the last log lines with RESTART / OPEN LOG FOLDER / QUIT.
 - Keeps state in a per-user folder, never inside the app bundle. The folder is owner-only and opens from
-  **File › Open Data Folder**. On first run it gets a `.env` with `CTB_VENUE=demo`.
+  **File › Open Data Folder**. On first run it gets a `.env` for its credentials and settings.
   - macOS: `~/Library/Application Support/Calibrain Harness/harness/`
   - Windows: `%APPDATA%\Calibrain Harness\harness\`
 
