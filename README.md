@@ -16,14 +16,14 @@ This fork defaults to Jev (`typesafe-ai/jev`) via Vercel AI Gateway and the publ
 
 ### Run the fork from source
 
-Requirements: Python 3.12 and Node.js 20.9 or later.
+Requirements: [uv](https://docs.astral.sh/uv/getting-started/installation/) and Node.js 20.9 or later. uv finds or downloads Python 3.12 for the project.
 
 ```bash
 git clone https://github.com/felipedelpozo/calibrain-harness.git
 cd calibrain-harness
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-cp .env.example .env
+uv venv --python 3.12
+uv pip install --python .venv/bin/python -r requirements.txt
+[ -f .env ] || cp .env.example .env
 chmod 600 .env
 npm ci --prefix web-next
 npm run build --prefix web-next
@@ -163,15 +163,16 @@ while the bot is flat), so results never mix two models.
 
 ## Quick start
 
-For the original configuration, use upstream with Python 3.12, Node.js 20.9 or later, a Kairos or Jev API key, and Bybit **Demo Trading** (or **Testnet**) API keys. The [upstream desktop app](#upstream-downloads) includes the rest of the runtime.
+For the original configuration, use upstream with uv, Node.js 20.9 or later, a Kairos or Jev API key, and Bybit **Demo Trading** (or **Testnet**) API keys. The [upstream desktop app](#upstream-downloads) includes the rest of the runtime.
 
 ```bash
 git clone https://github.com/zadescoxp/calibrain-harness.git
 cd calibrain-harness
 
 # 1. Python service (data, model calls, execution, API)
-python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env   # add keys here, or later in the terminal (KEYS)
+uv venv --python 3.12
+uv pip install --python .venv/bin/python -r requirements.txt
+[ -f .env ] || cp .env.example .env   # add keys here, or later in the terminal (KEYS)
 
 # 2. Terminal UI (Next.js): build once into web-next/out
 cd web-next && npm ci && npm run build && cd ..
@@ -260,8 +261,8 @@ npm run dist:win        # same on Windows: dist/*.exe (NSIS installer, per-user,
 npm start               # dev: run the shell against the repo's .venv and web-next/out (no packaging)
 ```
 
-`npm run build:backend` creates its own venv in `desktop/.build-venv` (set `PYTHON=python3.12` to pick the
-interpreter) and writes `desktop/backend-dist/ctb-backend/`. `node scripts/smoke-backend.mjs` checks that
+`npm run build:backend` creates its own venv in `desktop/.build-venv` (set `PYTHON="$(uv python find 3.12)"` to pick
+the interpreter) and writes `desktop/backend-dist/ctb-backend/`. `node scripts/smoke-backend.mjs` checks that
 build headless. Icons come from `web-next/app/icon.svg`; regenerate them with `npm run build:icons` (on macOS)
 and commit them.
 
